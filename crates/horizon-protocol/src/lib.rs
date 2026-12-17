@@ -13,6 +13,7 @@ pub mod ids;
 pub mod item;
 pub mod mod_net;
 pub mod packets;
+pub mod payload_negotiation;
 pub mod quiet;
 pub mod registry;
 mod resolver;

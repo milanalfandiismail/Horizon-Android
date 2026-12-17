@@ -695,6 +695,7 @@ fn run(
         send,
         cookies,
         resources,
+        true,
     )?;
     let _ = send.send(Event::Joined {
         registries: Arc::new(registries),
@@ -766,6 +767,7 @@ fn receive_play(
                     send,
                     cookies,
                     resources,
+                    false,
                 )?;
                 let _ = send.send(Event::Reconfigured(Arc::new(registries)));
             }
@@ -816,6 +818,7 @@ fn configure(
     send: &Sender<Event>,
     cookies: &Cookies,
     resources: &Path,
+    initial: bool,
 ) -> Result<Dynamic, Reason> {
     let mut registries = Dynamic::default();
     let mut content_verified = false;
@@ -827,6 +830,20 @@ fn configure(
             None => Err(Reason::plain("Disconnected")),
         }
     };
+    let mut negotiation = horizon_protocol::payload_negotiation::Negotiation::default();
+    let mut build_sent = !initial;
+    let send_control = |data: Vec<u8>, build_sent: &mut bool| -> Result<(), Reason> {
+        if !std::mem::replace(build_sent, true) {
+            reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                channel: horizon_protocol::payload_negotiation::BUILD_CHANNEL.into(),
+                data: horizon_protocol::payload_negotiation::build_payload(&crate::crash::version()),
+            }))?;
+        }
+        reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+            channel: horizon_protocol::payload_negotiation::CHANNEL.into(),
+            data,
+        }))
+    };
     loop {
         let (id, payload) = reader
             .recv()
@@ -835,6 +852,16 @@ fn configure(
             .map_err(|e| Reason::plain(connection_lost(e, lang)))?
         {
             cfg::Clientbound::KeepAlive(k) => reply(cfg::Serverbound::KeepAlive(k))?,
+            cfg::Clientbound::CustomPayload(p)
+                if p.channel == horizon_protocol::payload_negotiation::BUILD_CHANNEL => {}
+            cfg::Clientbound::CustomPayload(p)
+                if p.channel == horizon_protocol::payload_negotiation::CHANNEL =>
+            {
+                let response = negotiation.receive(&p.data).map_err(Reason::plain)?;
+                if let Some(data) = response {
+                    send_control(data, &mut build_sent)?;
+                }
+            }
             cfg::Clientbound::CustomPayload(p) if p.channel == crate::content_identity::CHANNEL => {
                 let hash = crate::content_identity::identity(resources)
                     .map_err(|_| Reason::plain(crate::content_identity::MISMATCH.to_string()))?;
